@@ -16,12 +16,10 @@ import SwiftUI
     }
 
     var isEmpty: Bool { counts.isEmpty }
+    var preordersPaused: Bool { kitchen?.paused == true && collect == nil }
     var size: Int { counts.values.reduce(0, +) }
     var dishes: [Dish] { kitchen?.dishes.filter { counts[$0.id] != nil } ?? [] }
     var subtotalPence: Int { dishes.reduce(0) { $0 + $1.pricePence * counts[$1.id]! } }
-
-    /// What the server needs to price or place this order.
-    var ordered: [[String: Any]] { counts.map { ["dishId": $0.key, "quantity": $0.value] } }
 
     func count(_ dishId: String, in kitchenId: String) -> Int { kitchen?.id == kitchenId ? counts[dishId] ?? 0 : 0 }
     /// Each order goes to one kitchen. Ready-now food and food ordered ahead need separate orders.

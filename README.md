@@ -38,6 +38,10 @@ Demo sign-ins use the password `demo-kitchen`: `buyer@example.com`, `amina@examp
 - A buyer adding an optional allergy note must explicitly agree to storage and sharing. Older clients need updating to send `allergyConsent: true` with a note. Do not set this on behalf of a buyer.
 - Account settings include authenticator setup and sign-out everywhere. See [pilot checks and configuration](PILOT.md) before deploying. Privacy, terms and deletion pages are available at `/privacy`, `/terms` and `/delete-account`.
 
+### Basket totals
+
+Use `price_order` with the selected `dueAt` to check the menu, opening hours, remaining portions and best discount. With no time, advance quotes cannot check that day's reservations. A quote reserves nothing. Pass the confirmed total to `place_order` as `expectedTotalPence`. On a 409, request a fresh quote and show it to the buyer before continuing. Only placement checks the exact delivery address and payment method. Deploy the API before these clients because earlier servers reject unknown fields.
+
 ### Seller checks
 
 New submissions and renewals require staff approval. `server/src/checks.ts` highlights issues for reviewers. A match alone does not establish who controls a kitchen. In local development only, `NEARMADE_AUTO_APPROVE=1` allows automatic approval when Stripe is absent and these checks pass:
@@ -60,6 +64,8 @@ Buyers use their phone's location or type a postcode, then choose from a list, n
 ## Photos and writing help
 
 - Kitchens and dishes have photos. Each phone improves light, colour and background itself. It never redraws the food. The server removes location and other hidden details.
+- Cards request the 640-pixel preview first. Use a kitchen photo or a matching dish when one is available. Without either, show the category illustration. The public menu loads the first image eagerly and defers later photos. New uploads get a fresh URL and an optimised JPEG preview. Existing preview URLs still work.
+- The photo endpoint shares simultaneous downloads of the same image and permits caching for one day. When checking performance, compare a fresh launch with a repeat visit on the same phone. The first visit still depends on location, search and network latency.
 - "Write the listing for me" sends the photo and the seller's words to Claude (`server/src/ai.ts`) and fills in a draft. The seller confirms the ingredients and answers all 14 allergens. Drafts are limited to 30 a day for each account.
 - The server needs Claude API access for this: `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`. Set a monthly spend limit in the Claude Console. Without access, sellers are told to fill in the form themselves.
 - Vegan, vegetarian and halal labels are the seller's own claim. The server rejects a label that contradicts an allergen answer, but nobody checks halal certificates yet.

@@ -37,3 +37,22 @@ import kotlinx.serialization.Serializable
 
 /** The parts of an old order that are still on this menu. Null when nothing is. */
 fun Kitchen.again(old: Order): Basket? = Basket(this, old.items.filter { item -> dishes.any { it.id == item.dishId && it.bag == null } }.associate { it.dishId to it.quantity }).takeIf { it.counts.isNotEmpty() }
+
+/** Read the buyer's time once for both the quote and the order. A UK clock change can skip an hour. */
+internal fun Basket.dueAt(day: String, time: String): String? {
+    collect?.let { return it.until }
+    return try {
+        val local = java.time.LocalDate.parse(day).atTime(java.time.LocalTime.parse(time.trim()))
+        local.atZone(ukTime).takeIf { it.toLocalDateTime() == local }?.toInstant()?.toString()
+    } catch (_: java.time.format.DateTimeParseException) { null }
+}
+
+/** Everything that can change a quote. Never reuse a quote from another selection. */
+internal data class QuoteRequest(val basket: Basket, val delivery: Boolean, val code: String?, val dueAt: String?) {
+    val paused get() = basket.kitchen.paused && basket.collect == null
+    val fulfilment get() = if (delivery) "delivery" else "pickup"
+    fun fields() = arrayOf("kitchenId" to basket.kitchen.id, "items" to basket.ordered, "fulfilment" to fulfilment, "code" to code, "dueAt" to dueAt)
+    fun needsCodeDecision(typed: String) = basket.collect == null && typed.isNotBlank() && typed != code
+    fun canContinue(price: Price?): Boolean = !paused && dueAt != null && price != null &&
+        (basket.collect != null || price.subtotalPence >= basket.kitchen.minimumOrderPence)
+}

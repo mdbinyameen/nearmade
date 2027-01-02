@@ -25,17 +25,25 @@ const trialNotice = '<p class="warn"><strong>This is a private trial.</strong> U
 export async function storefront(c: Context, kitchenId: string) {
   // Use only the same public fields buyers see. Never fetch the seller's private profile.
   const k = await runAction('get_kitchen', { kitchenId }, c) as Row
-  const photo = (row: Row) => row.photoUrl ? `<img alt="" loading="lazy" src="${escape(row.photoUrl)}">` : ''
+  let firstPhoto = true
+  const photo = (row: Row) => {
+    const url = row.smallPhotoUrl ?? row.photoUrl
+    if (!url) return ''
+    const priority = firstPhoto ? 'fetchpriority="high"' : 'loading="lazy"'
+    firstPhoto = false
+    return `<img alt="" ${priority} decoding="async" src="${escape(url)}">`
+  }
   const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].filter((_, i) => k.openDays.includes(i)).join(', ')
   return page(k.name, `${c.trial ? trialNotice : ''}${photo(k)}<p>${escape(k.cuisine)} · ${escape(k.area)}</p><p>${escape(k.about)}</p>
     ${k.paused ? `<p class="warn">Advance orders paused until ${escape(k.pausedUntilDay)}.</p>` : ''}
     ${k.offers.map((o: Row) => `<p><strong>${escape(o.label)}</strong> until ${escape(o.lastDay.split('-').reverse().join('/'))}, while it lasts</p>`).join('')}
     <p>${days} · ${escape(k.openFrom)}–${escape(k.openTo)} UK time · ${k.noticeHours} hours’ notice</p>
     <p>Minimum ${pounds(k.minimumOrderPence)} · ${k.offersDelivery ? 'Delivery ' + pounds(k.deliveryFeePence) + ' within the delivery area' : 'Pickup only'}</p>
+    ${k.reviewCount ? `<p><strong>★ ${Number(k.rating).toFixed(1)} / 5</strong> · ${k.reviewCount} ${k.reviewCount === 1 ? 'review' : 'reviews'}</p>` : ''}
     ${k.hygieneRating ? `<p>Food Standards Agency hygiene rating · ${escape(k.hygieneRating)}</p>` : ''}
     <h2>Menu</h2><p>Find this kitchen in the Nearmade app to check availability and order. The seller provides allergen information. Cross-contact is possible.</p>
     ${k.dishes.map((d: Row) => `<article>${photo(d)}<h3>${escape(d.name)} · ${pounds(d.pricePence)}</h3>
-      ${d.bag ? `<strong>Pickup today only · ${d.bag.left} left</strong>` : ''}
+      ${d.bag ? `<strong>${d.bag.left > 0 ? `Pickup today only · ${d.bag.left} left` : 'Sold out today'}</strong>` : ''}
       <p>${escape(d.description)}</p><p>Ingredients · ${escape(d.ingredients)}</p>
       <strong>${escape(allergenText(d))}</strong> ${escape(d.allergenDetail)}</article>`).join('') || '<p>No dishes on sale right now.</p>'}`)
 }

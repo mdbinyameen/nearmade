@@ -1,21 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import * as z from 'zod/v4'
-import { action, ActionError, atomically, hold, id, insert, liveKitchen, londonTime, myKitchen, orderedItems, publicAction, update, voucherCode } from './actions.ts'
-import { bestDiscount, offerKinds, runningOffers } from './discounts.ts'
+import { action, ActionError, atomically, basketFor, hold, id, insert, liveKitchen, londonTime, myKitchen, orderedItems, publicAction, update, voucherCode } from './actions.ts'
+import { offerKinds, runningOffers } from './discounts.ts'
 
 publicAction('price_order', 'Work out what an order would cost, with the best offer, stamp reward or voucher code applied. Nothing is ordered. Stamps and used codes are only known for a signed-in buyer.',
-  { kitchenId: id, items: orderedItems, fulfilment: z.enum(['pickup', 'delivery']).default('pickup'), code: voucherCode.optional() }, async (input, c) => {
+  { kitchenId: id, items: orderedItems, fulfilment: z.enum(['pickup', 'delivery']).default('pickup'), code: voucherCode.optional(),
+    dueAt: z.iso.datetime({ offset: true }).optional().describe('Supply a time to check opening hours, notice and remaining portions.') }, async (input, c) => {
     const k = await liveKitchen(c, input.kitchenId)
-    const menu = await c.db.all('SELECT id, pricePence, bagUntil FROM dishes WHERE id = ANY(?) AND kitchenId = ? AND active = 1', input.items.map(i => i.dishId), k.id)
-    const items = input.items.map(({ dishId, quantity }) => {
-      const d = menu.find(d => d.id === dishId)
-      if (!d) throw new ActionError('A dish is no longer on the menu.')
-      return { quantity, pricePence: d.pricePence as number }
-    })
-    const subtotalPence = items.reduce((sum, i) => sum + i.pricePence * i.quantity, 0)
-    const deliveryFeePence = input.fulfilment === 'delivery' ? k.deliveryFeePence as number : 0
-    const { discountPence, discountLabel, codeNote } = await bestDiscount(c, k, { items, subtotalPence, deliveryFeePence, readyNow: menu.some(d => d.bagUntil), code: input.code })
-    return { subtotalPence, deliveryFeePence, discountPence, discountLabel, codeNote, totalPence: subtotalPence + deliveryFeePence - discountPence }
+    const basket = await basketFor(c, k, input)
+    const { subtotalPence, deliveryFeePence, discount, codeNote, totalPence } = await basket.price()
+    return { subtotalPence, deliveryFeePence, discountPence: discount.discountPence, discountLabel: discount.discountLabel, codeNote, totalPence }
   })
 
 action('create_offer', 'kitchen', false, "Start an offer that the seller pays for. Without a code every buyer gets it. With a code it is a voucher, and each buyer can use it once. Each order gets one discount. Commission is taken on the reduced price. Offers do not apply to ready-now food.",

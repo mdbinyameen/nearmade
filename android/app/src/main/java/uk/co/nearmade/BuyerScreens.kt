@@ -91,10 +91,8 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -165,7 +163,7 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
         nextOffset = found.nextOffset
     }
     Refresh(*filterKeys) {
-        delay(300)
+        if (query.isNotBlank()) delay(300)
         if (nearMe && here == null) try { here = context.findHere() } catch (e: ApiException) { problem = e.message; near(false); return@Refresh }
         load(0)
     }
@@ -207,7 +205,7 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
     else Page(top = 12.dp) {
         item { choices() }
         val found = kitchens
-        if (found == null) item { Waiting() }
+        if (found == null) item { KitchenPlaceholder() }
         else if (found.isEmpty() && ready) item { Heading("Nothing is ready right now"); Quiet("Tap the heart on a kitchen to hear when it has food to collect today.") }
         else if (found.isEmpty() && day != null) item { Heading("No matches for $day"); TextButton({ choosingDay = true }) { Text("Try another day") } }
         else if (found.isEmpty() && onlyFavourites) item { Heading("No favourites here yet"); Quiet("Tap the heart on a kitchen to keep it here and get its alerts.") }
@@ -215,10 +213,11 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
         else items(found.size, { found[it].id }) { index ->
             val k = found[index]
             Column(Modifier.fillMaxWidth().clickable { onKitchen(k.id, day) }.padding(vertical = 14.dp), Arrangement.spacedBy(10.dp)) {
-                FoodPicture(k.bannerUrl, Modifier.fillMaxWidth().height(170.dp), k.dishes.firstOrNull()?.category, 24.dp)
+                val todayPhoto = k.dishes.firstOrNull { (it.bag?.left ?: 0) > 0 && it.smallPhotoUrl != null }?.smallPhotoUrl
+                FoodPicture(todayPhoto ?: k.bannerUrl, Modifier.fillMaxWidth().height(202.dp), k.dishes.firstOrNull()?.category, 24.dp)
                 Column { Text(k.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                KitchenHighlights(k)
                 Text(k.dishes.take(3).joinToString { it.name }, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                k.dishes.firstOrNull { it.bag != null }?.let { Text("Ready now: ${it.name}, ${pounds(it.pricePence)}. Collect ${it.bag!!.times}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium) }
                 KitchenFacts(k, all = false)
                 if (!ready && !k.paused && k.dishes.any { it.bag == null }) k.slotFor(day)?.let { Quiet("From ${shortTime(it.toInstant().toString())}, subject to availability") }
             }
@@ -233,6 +232,15 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
 }
 
 /** The first thing a new buyer sees: a table of food, drawn, because no seller's photo belongs here. */
+@Composable private fun KitchenPlaceholder() {
+    Column(Modifier.fillMaxWidth().padding(vertical = 14.dp).clearAndSetSemantics { contentDescription = "Loading food" }, Arrangement.spacedBy(12.dp)) {
+        Spacer(Modifier.fillMaxWidth().height(202.dp).background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(24.dp)))
+        listOf(0.52f, 0.8f).forEach { width ->
+            Spacer(Modifier.fillMaxWidth(width).height(18.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape))
+        }
+    }
+}
+
 @Composable private fun Table(icons: @Composable () -> Unit) = Box(Modifier.edgeToEdge().height(340.dp).clip(RectangleShape).background(MaterialTheme.colorScheme.primaryContainer)) {
     @Composable fun Dish(@DrawableRes picture: Int, size: Dp, at: Alignment, x: Dp, y: Dp) = Image(painterResource(picture), null, Modifier.align(at).offset(x, y).requiredSize(size))
     Dish(R.drawable.food_meals, 290.dp, Alignment.TopEnd, 64.dp, (-30).dp)
@@ -252,7 +260,7 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
         val latest = Session.call<Kitchen>("get_kitchen", "kitchenId" to id)
         kitchen = latest; Basket.current?.let { if (it.kitchen.id == id) Basket.current = it.updated(latest) }
     }
-    val k = kitchen ?: return Waiting()
+    val k = kitchen ?: return KitchenPlaceholder()
     var replacing by rememberSaveable { mutableStateOf<String?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -296,6 +304,7 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
                 Spacer(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(28.dp).background(MaterialTheme.colorScheme.background, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)))
             }
             Title(k.name); Text(k.cuisine, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            KitchenHighlights(k)
             Text(k.about, Modifier.padding(vertical = 12.dp))
             KitchenFacts(k, all = true)
             k.stampCard?.let { Text(it.progress, Modifier.padding(top = 12.dp), fontWeight = FontWeight.Medium) }
@@ -317,7 +326,7 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
             val count = basket?.counts?.get(dish.id) ?: 0
             var details by rememberSaveable { mutableStateOf(false) }
             Row(Modifier.padding(vertical = 14.dp), Arrangement.spacedBy(14.dp)) {
-                FoodPicture(dish.smallPhotoUrl, Modifier.size(112.dp, 124.dp), dish.category, 22.dp)
+                FoodPicture(dish.thumbnail, Modifier.size(112.dp, 124.dp), dish.category, 22.dp)
                 Column(Modifier.weight(1f)) {
                         Row {
                             Text(dish.name, Modifier.weight(1f).padding(top = 4.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -330,7 +339,7 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
                 if (details) Quiet("Ingredients: ${dish.ingredients}")
                 FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
                     Text(pounds(dish.pricePence), Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    if (count > 0) Amount(dish.name, count, dish.most) { put(dish.id, it) }
+                    if (count > 0) Amount(dish.name, count, if (k.paused && dish.bag == null) count else dish.most) { put(dish.id, it) }
                     else if (dish.most == 0) Text("Sold out")
                     else if (k.paused && dish.bag == null) Text("Paused")
                     else Plus("Add ${dish.name} to basket") { if (Basket.current?.takes(dish, id) == false) replacing = dish.id else put(dish.id, 1) }
@@ -383,35 +392,67 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
     var chosenWay by rememberSaveable { mutableStateOf("online") }
     var code by rememberSaveable(id) { mutableStateOf("") }
     var usedCode by rememberSaveable(id) { mutableStateOf<String?>(null) }
-    var price by remember { mutableStateOf<Price?>(null) }
-    var priceProblem by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(basket, delivery, usedCode, token) {
-        // Clearing a refused code runs this again, so its message stays until another code is tried.
-        price = null; if (usedCode != null) priceProblem = null
-        delay(300) // one request for several quick taps
-        try {
-            price = Session.call<Price>("price_order", "kitchenId" to id, "items" to basket.ordered, "fulfilment" to if (delivery) "delivery" else "pickup", "code" to usedCode)
-        } catch (e: ApiException) { priceProblem = e.message; usedCode = null }
-    }
-    val total = price?.totalPence ?: (basket.subtotalPence + if (delivery) k.deliveryFeePence else 0)
     val collect = basket.collect
-    val short = if (collect != null) 0 else k.minimumOrderPence - basket.subtotalPence
-    val ways = k.accepts.filter { it == "online" || total <= k.payInPersonUpToPence }
+    fun request() = QuoteRequest(basket, delivery && collect == null && k.offersDelivery, usedCode.takeIf { collect == null }, basket.dueAt(day, time))
+    val quote = request()
+    var attempt by remember { mutableIntStateOf(0) }
+    val revision = attempt
+    // Key the result itself, so the previous amount disappears even before the next effect starts.
+    var price by remember(quote, token, revision) { mutableStateOf<Price?>(null) }
+    var priceProblem by remember(quote, token, revision) { mutableStateOf<String?>(null) }
+    LaunchedEffect(quote, token, revision) {
+        if (quote.paused || quote.dueAt == null) return@LaunchedEffect
+        delay(300)
+        try {
+            price = Session.call<Price>("price_order", *quote.fields())
+        } catch (e: ApiException) {
+            priceProblem = e.message ?: "Couldn't update the total."
+        } catch (_: kotlinx.serialization.SerializationException) {
+            priceProblem = "Couldn't read the total."
+        }
+    }
+    val confirmed = price
+    val total = confirmed?.totalPence
+    val short = if (collect != null) 0 else k.minimumOrderPence - (confirmed?.subtotalPence ?: basket.subtotalPence)
+    val ways = k.accepts.filter { total != null && (it == "online" || total <= k.payInPersonUpToPence) }
     val payWith = if (chosenWay in ways) chosenWay else ways.firstOrNull()
+    val voucherPending = quote.needsCodeDecision(code)
+    val ready = !voucherPending && quote.canContinue(confirmed) && payWith != null
     Page(footer = {
         Column(Modifier.padding(20.dp, 8.dp)) {
-            if (k.paused && collect == null) Text("This kitchen has paused advance orders.")
-            if (payWith == null) Text("This kitchen can't take this order right now.", Modifier.padding(bottom = 8.dp))
-            if (token == null) Button({ signingIn = true }, Modifier.fillMaxWidth().heightIn(min = 56.dp), short <= 0, wide) { Text("Sign in to order", Modifier.weight(1f)); Text(pounds(total), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-            else Act(if (payWith == "online") "Continue to payment" else "Continue", Modifier.heightIn(min = 56.dp), payWith != null && short <= 0 && (collect != null || (!k.paused && (allergy.isBlank() || consent))), amount = pounds(total)) {
-                val at = collect?.until ?: try { LocalDate.parse(day).atTime(LocalTime.parse(time.trim())).atZone(ukTime).toInstant().toString() } catch (e: DateTimeParseException) { throw ApiException("Enter the time like 18:30.") }
-                val order = Session.call<Order>(
-                    "place_order", "kitchenId" to k.id, "items" to basket.ordered, "code" to usedCode,
-                    "fulfilment" to if (delivery) "delivery" else "pickup", "payWith" to payWith, "dueAt" to at,
-                    "deliveryAddress" to address.takeIf { delivery }, "deliveryPostcode" to postcode.takeIf { delivery },
-                    "allergyConsent" to consent.takeIf { collect == null && allergy.isNotBlank() },
-                    "allergyNote" to allergy.ifBlank { null }.takeIf { collect == null }, "note" to note.ifBlank { null },
-                )
+            when {
+                quote.paused -> Text("This kitchen has paused advance orders.")
+                quote.dueAt == null -> Text("Enter a valid UK time, such as 18:30.")
+                voucherPending -> Text("Use or clear your voucher code before continuing.")
+                priceProblem != null -> {
+                    Text(priceProblem.orEmpty(), color = MaterialTheme.colorScheme.error)
+                    TextButton({ attempt++ }) { Text("Retry price check") }
+                }
+                confirmed == null -> {
+                    Text("Updating total…")
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                }
+                payWith == null -> Text("This kitchen can't take this order right now.", Modifier.padding(bottom = 8.dp))
+                confirmed.discountPence > 0 -> Text("You save ${pounds(confirmed.discountPence)}", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            }
+            if (token == null) Button({ signingIn = true }, Modifier.fillMaxWidth().heightIn(min = 56.dp), ready, wide) {
+                Text("Sign in to order", Modifier.weight(1f))
+                total?.takeUnless { voucherPending }?.let { Text(pounds(it), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+            }
+            else Act(if (payWith == "online") "Continue to payment" else "Continue", Modifier.heightIn(min = 56.dp),
+                ready && (collect != null || allergy.isBlank() || consent), amount = total?.takeUnless { voucherPending }?.let(::pounds)) {
+                if (total == null || quote.needsCodeDecision(code) || quote != request() || Basket.current != basket || token != Session.token.value || revision != attempt) return@Act
+                val order = try {
+                    Session.call<Order>(
+                        "place_order", *quote.fields(), "expectedTotalPence" to total, "payWith" to payWith,
+                        "deliveryAddress" to address.takeIf { quote.delivery }, "deliveryPostcode" to postcode.takeIf { quote.delivery },
+                        "allergyConsent" to consent.takeIf { collect == null && allergy.isNotBlank() },
+                        "allergyNote" to allergy.ifBlank { null }.takeIf { collect == null }, "note" to note.ifBlank { null },
+                    )
+                } catch (e: ApiException) {
+                    if (e.status == 409) attempt++
+                    throw e
+                }
                 Basket.current = null; context.pay(order); onOrdered(order.id)
             }
         }
@@ -425,9 +466,9 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
                 val count = basket.counts.getValue(dish.id)
                 Column(Modifier.padding(vertical = 10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        FoodPicture(dish.smallPhotoUrl, Modifier.size(72.dp), dish.category)
+                        FoodPicture(dish.thumbnail, Modifier.size(72.dp), dish.category)
                         Column(Modifier.weight(1f)) { Text(dish.name, fontWeight = FontWeight.SemiBold); Text(pounds(dish.pricePence * count)) }
-                        Amount(dish.name, count, dish.most) { Basket.current = basket.with(dish.id, it) }
+                        Amount(dish.name, count, if (quote.paused) count else dish.most) { Basket.current = basket.with(dish.id, it) }
                     }
                     AllergenLine(dish.allergens, dish.allergenDetail)
                 }
@@ -466,18 +507,21 @@ private fun Context.showMap(lat: Double, lng: Double, label: String) {
             }
             if (collect == null) {
                 Heading("Voucher code")
-                Field("Code, if you have one", code) { code = it.uppercase().trim() }
-                if (usedCode == null) TextButton({ usedCode = code }, enabled = code.length >= 3) { Text("Use code") }
-                else TextButton({ usedCode = null; code = "" }) { Text("Remove code") }
-                (priceProblem ?: price?.codeNote)?.let { Text(it, fontWeight = FontWeight.Medium) }
+                Field("Code, if you have one", code) { code = it.uppercase().trim(); if (usedCode != code) usedCode = null }
+                Row {
+                    if (usedCode == null) TextButton({ usedCode = code }, enabled = code.length >= 3) { Text("Use code") }
+                    if (code.isNotBlank()) TextButton({ usedCode = null; code = "" }) { Text("Remove code") }
+                }
+                confirmed?.codeNote?.let { Text(it, fontWeight = FontWeight.Medium) }
             }
-            price?.takeIf { it.discountPence > 0 }?.let {
+            confirmed?.takeUnless { voucherPending }?.let {
                 Heading("Price")
                 Line("Food", pounds(it.subtotalPence))
                 if (it.deliveryFeePence > 0) Line("Delivery", pounds(it.deliveryFeePence))
-                Line(it.discountLabel.orEmpty(), pounds(-it.discountPence)); Line("Total", pounds(it.totalPence))
+                if (it.discountPence > 0) OfferLabel("${it.discountLabel ?: "Discount"} · −${pounds(it.discountPence)}")
+                Line("Total", pounds(it.totalPence))
             }
-            Heading("Pay")
+            if (ways.isNotEmpty()) Heading("Pay")
             Column(Modifier.selectableGroup()) {
                 ways.forEach { way ->
                     Row(Modifier.fillMaxWidth().selectable(way == payWith, role = Role.RadioButton) { chosenWay = way }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {

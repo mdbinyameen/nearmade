@@ -79,7 +79,7 @@ private val smaller = Typography().run {
     fun TextStyle.of(size: Int, line: Int) = copy(fontSize = size.sp, lineHeight = line.sp, letterSpacing = 0.sp)
     copy(
         displaySmall = displaySmall.of(34, 37).copy(fontFamily = headings), headlineLarge = headlineLarge.of(30, 34).copy(fontFamily = headings), headlineMedium = headlineMedium.of(26, 30).copy(fontFamily = headings),
-        titleLarge = titleLarge.of(19, 24).copy(fontFamily = headings), titleMedium = titleMedium.of(15, 20), bodyLarge = bodyLarge.of(14, 20), bodyMedium = bodyMedium.of(13, 18), labelLarge = labelLarge.of(13, 18),
+        titleLarge = titleLarge.of(19, 24).copy(fontFamily = headings), titleMedium = titleMedium.of(15, 20), bodyLarge = bodyLarge.of(15, 21), bodyMedium = bodyMedium.of(15, 21), labelLarge = labelLarge.of(14, 20),
     )
 }
 
@@ -155,11 +155,31 @@ private val smaller = Typography().run {
     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
 ) { Icon(painterResource(icon), null, Modifier.size(18.dp)); Text(text, style = MaterialTheme.typography.labelLarge) }
 
-@Composable fun KitchenFacts(k: Kitchen, all: Boolean) = FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+@Composable fun OfferLabel(text: String) = Row(
+    Modifier.background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)).padding(10.dp, 6.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    Icon(painterResource(R.drawable.ic_sell), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+    Text(text, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+}
+
+@Composable fun KitchenHighlights(k: Kitchen) {
+    FlowRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        k.rating?.let {
+            Fact(R.drawable.ic_star, "${String.format(Locale.UK, "%.1f", it)} · ${k.reviewCount} ${if (k.reviewCount == 1) "review" else "reviews"}")
+        } ?: Text("No reviews yet", style = MaterialTheme.typography.labelLarge)
+        k.hygieneRating?.let { Fact(R.drawable.ic_restaurant, "Food hygiene · $it", "Hygiene rating from the Food Standards Agency: $it") }
+    }
+    k.dishes.firstOrNull { (it.bag?.left ?: 0) > 0 }?.let { dish ->
+        Text("Collect today · ${dish.bag!!.times}\n${dish.name} · ${pounds(dish.pricePence)}",
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp)).padding(12.dp, 8.dp),
+            color = MaterialTheme.colorScheme.onSecondaryContainer, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable fun KitchenFacts(k: Kitchen, all: Boolean) = FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
     if (k.paused && k.dishes.any { it.bag == null }) Fact(R.drawable.ic_timer, k.pausedUntilDay?.let { "Advance orders paused until $it" } ?: "Advance orders paused")
-    k.rating?.let { Fact(R.drawable.ic_star, "${String.format(Locale.UK, "%.1f", it)} (${k.reviewCount})", "Rated ${String.format(Locale.UK, "%.1f", it)} from ${k.reviewCount} reviews") }
-    if (!all) k.hygieneRating?.let { Fact(R.drawable.ic_restaurant, "Hygiene: $it", "Food hygiene rating: $it") }
-    k.offers.forEach { Fact(R.drawable.ic_sell, if (all) "${it.label} ${it.until}" else it.label, "Offer: ${it.label} ${it.until}") }
+    k.offers.forEach { OfferLabel(if (all) "${it.label} ${it.until}" else it.label) }
     k.distanceKm?.let { Fact(R.drawable.ic_location_on, "$it km", "$it km away") }
     if (!k.offersDelivery || all) Fact(R.drawable.ic_shopping_bag, "Pickup", "Pickup around ${k.area}")
     if (k.offersDelivery) Fact(R.drawable.ic_two_wheeler, if (k.deliveryFeePence == 0) "Free delivery" else "Delivery ${pounds(k.deliveryFeePence)}", "Delivery for ${pounds(k.deliveryFeePence)}")

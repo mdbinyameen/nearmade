@@ -12,8 +12,12 @@ const s3 = new AwsClient({
 // On Azure App Service the bucket is a Blob container, and the app signs in as itself, so there is no storage key to leak.
 const azure = Boolean(process.env.IDENTITY_ENDPOINT && !process.env.PHOTO_KEY_ID)
 let token = { value: '', until: 0 }
-async function azureToken() {
+let signingIn: Promise<string> | undefined
+function azureToken() {
   if (Date.now() < token.until) return token.value
+  return signingIn ??= signInToStore().finally(() => { signingIn = undefined })
+}
+async function signInToStore() {
   const response = await fetch(`${process.env.IDENTITY_ENDPOINT}?api-version=2019-08-01&resource=https%3A%2F%2Fstorage.azure.com`, {
     headers: { 'x-identity-header': process.env.IDENTITY_HEADER ?? '' }, signal: AbortSignal.timeout(15_000),
   })
@@ -22,9 +26,11 @@ async function azureToken() {
   token = { value: access_token, until: Number(expires_on) * 1000 - 300_000 }
   return token.value
 }
+// Every replacement gets a fresh UUID, so a phone need not revalidate a fresh image.
+export const photoCache = 'public, max-age=86400, immutable'
 async function store(method: 'PUT' | 'GET' | 'DELETE', name: string, body?: Buffer) {
   // A deleted photo can stay in a CDN for up to a day.
-  const cache = 'public, max-age=86400'
+  const cache = photoCache
   const request = { method, body: body && new Uint8Array(body), signal: AbortSignal.timeout(15_000) }
   const response = azure
     ? await fetch(`${bucket}/${name}`, { ...request, headers: {
@@ -39,17 +45,24 @@ async function store(method: 'PUT' | 'GET' | 'DELETE', name: string, body?: Buff
 /** Checks a photo, then stores it with a small version for lists. */
 export async function savePhoto(base64: string) {
   const full = cleanJpeg(Buffer.from(base64, 'base64'))
-  const small = await sharp(full).resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()
+  const small = await sharp(full).resize({ width: 640, height: 640, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 74, mozjpeg: true }).toBuffer()
     .catch(() => { throw unreadable() })
   const id = randomUUID()
   await Promise.all([store('PUT', id, full), store('PUT', `${id}-small`, small)])
   return id
 }
 export const removePhoto = async (id: string) => { await Promise.all([store('DELETE', id), store('DELETE', `${id}-small`)]) }
+// Share simultaneous list requests. Don't retain bytes after the store responds.
+const pending = new Map<string, Promise<Buffer | undefined>>()
 export async function readPhoto(name: string) {
   if (!/^[0-9a-f-]{36}(-small)?$/.test(name)) return undefined
-  const response = await store('GET', name)
-  return response.ok ? Buffer.from(await response.arrayBuffer()) : undefined
+  const current = pending.get(name)
+  if (current) return current
+  const photo = store('GET', name)
+    .then(async response => response.ok ? Buffer.from(await response.arrayBuffer()) : undefined)
+    .finally(() => pending.delete(name))
+  pending.set(name, photo)
+  return photo
 }
 
 const unreadable = () => new ActionError('That photo could not be read. Send a JPEG up to 4096 pixels wide or tall.')

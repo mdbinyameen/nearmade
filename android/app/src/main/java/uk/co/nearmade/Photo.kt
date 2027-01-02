@@ -47,6 +47,8 @@ import androidx.core.graphics.scale
 import androidx.core.net.toUri
 import coil3.compose.AsyncImage
 import coil3.imageLoader
+import coil3.request.CachePolicy
+import coil3.request.crossfade
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
@@ -120,8 +122,16 @@ object PhotoPolish {
 @Composable fun FoodPicture(url: String?, modifier: Modifier = Modifier, type: String? = null, corner: Dp = 20.dp) = Box(
     modifier.clip(RoundedCornerShape(corner)).background(MaterialTheme.colorScheme.secondaryContainer).clearAndSetSemantics {}, Alignment.Center,
 ) {
-    if (url != null) AsyncImage(url, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-    else Image(painterResource(foodTypes.find { it.first == type }?.second ?: R.drawable.food_meals), null, Modifier.fillMaxSize().padding(6.dp))
+    var failed by remember(url) { mutableStateOf(false) }
+    if (url != null && !failed) {
+        val context = LocalContext.current
+        // AsyncImage uses the measured box to downsample. Reuse the same thumbnail across screens.
+        val request = remember(context, url) {
+            ImageRequest.Builder(context).data(url).memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED).crossfade(150).build()
+        }
+        AsyncImage(request, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onError = { failed = true })
+    } else Image(painterResource(foodTypes.find { it.first == type }?.second ?: R.drawable.food_meals), null, Modifier.fillMaxSize().padding(6.dp))
 }
 
 fun ByteArray.base64(): String = Base64.encodeToString(this, Base64.NO_WRAP)

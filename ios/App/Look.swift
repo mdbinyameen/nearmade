@@ -7,6 +7,7 @@ extension Color {
         @Sendable func rgb(_ hex: UInt32) -> UIColor { UIColor(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1) }
         return Color(uiColor: UIColor { @Sendable in $0.userInterfaceStyle == .dark ? rgb(dark) : rgb(light) })
     }
+    static let detail = adaptive(0x604851, 0xE2C9D3)
     static let beetroot = adaptive(0x8A1446, 0xF5A3C0)
     static let onBeetroot = adaptive(0xFFFFFF, 0x4A0522)
     static let turmeric = adaptive(0xFFC42E, 0x5A3F00)

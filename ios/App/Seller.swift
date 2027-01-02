@@ -34,6 +34,7 @@ struct SellerView: View {
                         }
                     }
                     KitchenOrders(work: KitchenWork(orders))
+                    EarningsOverview(kitchen: kitchen)
                     if kitchen.status == "live" {
                         let paused = kitchen.paused == true
                         Section {
@@ -71,13 +72,12 @@ struct SellerView: View {
                         Button("Add a dish", systemImage: "plus") { sheet = .dish(nil) }
                         if kitchen.status == "live", kitchen.dishes.contains(where: { $0.bag == nil }) { Button("Sell food today", systemImage: "bag") { sheet = .bag } }
                         NavigationLink { PantryView() } label: { Label("Stock and recipes", systemImage: "carrot") }
-                        NavigationLink { MoneyView() } label: { Label("Money", systemImage: "sterlingsign.circle") }
                         NavigationLink { OffersView() } label: { Label("Offers and rewards", systemImage: "tag") }
                     }
                     if kitchen.testMode == false { GettingPaid(kitchen: kitchen, problem: $problem) }
-                    Section("Totals") {
+                    Section("All time") {
                         LabeledContent("Completed orders", value: "\(kitchen.orderCount ?? 0)")
-                        LabeledContent("Sales", value: pounds(kitchen.salesPence ?? 0))
+                        LabeledContent("Sales before fees and costs", value: pounds(kitchen.salesPence ?? 0))
                         LabeledContent("Followers", value: "\(kitchen.followerCount ?? 0)")
                         if let free = kitchen.freeOrdersLeft, free > 0 { LabeledContent("Orders left without commission", value: "\(free)") }
                         if let owed = kitchen.owedPence, owed > 0 {
@@ -140,6 +140,34 @@ struct SellerView: View {
         } catch let error as ApiError where error.message.contains("no kitchen yet") { kitchen = nil }
         catch { if !loaded && !Task.isCancelled { problem = error.localizedDescription } }
         loaded = true
+    }
+}
+
+private struct EarningsOverview: View {
+    @Environment(Session.self) private var session
+    let kitchen: Kitchen
+    @State private var month: Money?
+
+    var body: some View {
+        Section {
+            NavigationLink { MoneyView() } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Money this month", systemImage: "sterlingsign.circle").font(.headline)
+                    if let month {
+                        Text("\(pounds(abs(month.profitPence))) estimated \(month.profitPence < 0 ? "loss" : "profit")")
+                            .font(.heading(24, .title2)).foregroundStyle(Color.beetroot)
+                        Text("\(pounds(month.salesPence)) sales · \(month.orderCount) completed orders")
+                        Text("\(pounds(month.commissionPence)) commission · \(pounds(month.costsPence)) recorded costs")
+                        Text("Before tax and Stripe card fees.").foregroundStyle(Color.detail)
+                    } else if let sales = kitchen.salesPence {
+                        Text("\(pounds(sales)) in sales from all completed orders, before fees and costs")
+                    }
+                }.font(.subheadline).padding(.vertical, 4)
+            }
+        }.task(id: kitchen.orderCount) {
+            let latest: Money? = try? await session.call("get_money")
+            if !Task.isCancelled { month = latest }
+        }
     }
 }
 

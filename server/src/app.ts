@@ -19,7 +19,7 @@ import type { Payments } from './stripe.ts'
 import { writeDraft as askClaude, writeRecipe as askForRecipe, readBill as askAboutBill } from './ai.ts'
 import type { Db } from './db.ts'
 import type { SendEmail } from './email.ts'
-import { readPhoto } from './photo.ts'
+import { photoCache, readPhoto } from './photo.ts'
 
 const compress = promisify(gzip)
 type Options = { db: Db; baseUrl: string; now?: () => Date; findPostcode?: Context['findPostcode']; writeDraft?: Context['writeDraft']; writeRecipe?: Context['writeRecipe']; readBill?: Context['readBill']; findFoodBusinesses?: Context['findFoodBusinesses']; payments?: Payments; /** The only emails that can join. Turns on trial mode. */ trial?: string[]; push?: Context['push']; /** Missing turns off email checks and "Forgot password?". */ sendEmail?: SendEmail }
@@ -155,7 +155,7 @@ export function createApp({ db, baseUrl, now = () => new Date(), findPostcode = 
     if (path.startsWith('/photos/')) {
       const photo = await readPhoto(path.slice(8))
       if (!photo) throw new ActionError('Photo not found.', 404)
-      res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' }).end(photo)
+      res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': photoCache, 'content-length': photo.length, 'x-content-type-options': 'nosniff' }).end(photo)
       return
     }
     if (path === '/health') { await db.get('SELECT 1'); return send(res, 200, { ok: true }) }

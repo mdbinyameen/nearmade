@@ -39,19 +39,42 @@ nonisolated enum PhotoPolish {
     }
 }
 
-/// A food photo, or a picture of the food type until the seller adds one.
-/// The seller's own photo, or a drawing of the food type until they add one.
+/// Keep a small decoded cache for scrolling and opening a kitchen from search.
+/// URLSession also honours the server's HTTP cache headers.
 struct FoodPicture: View {
     let url: URL?
     var type: String?
     var corner = 20.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loaded: (url: URL, image: UIImage)?
+    private static let photos: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
     var body: some View {
         Color.deepPeach.overlay {
-            if let url { AsyncImage(url: url) { $0.resizable().scaledToFill() } placeholder: { Color.clear } }
-            else { Image((FoodType(rawValue: type ?? "") ?? .meals).picture).resizable().scaledToFit().padding(6) }
+            if let url, let loaded, loaded.url == url {
+                Image(uiImage: loaded.image).resizable().scaledToFill().transition(.opacity)
+            } else {
+                Image((FoodType(rawValue: type ?? "") ?? .meals).picture).resizable().scaledToFit().padding(6)
+            }
         }
         .clipShape(.rect(cornerRadius: corner))
         .accessibilityHidden(true)
+        .task(id: url) {
+            guard let url else { loaded = nil; return }
+            if let image = Self.photos.object(forKey: url as NSURL) {
+                loaded = (url, image)
+                return
+            }
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200, !Task.isCancelled,
+                  let image = await UIImage(data: data)?.byPreparingForDisplay(), !Task.isCancelled else { return }
+            Self.photos.setObject(image, forKey: url as NSURL, cost: Int(image.size.width * image.size.height) * 4)
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { loaded = (url, image) }
+        }
     }
 }
 

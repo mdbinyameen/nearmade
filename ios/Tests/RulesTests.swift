@@ -104,6 +104,30 @@ struct RulesTests {
         #expect([measured(5000, "g"), measured(999.5, "g"), measured(1250, "ml"), measured(12, "each")] == ["5 kg", "999.5 g", "1.25 litres", "12"])
     }
 
+    @Test func onlyCurrentSuccessfulQuotesCanBeUsed() {
+        let request = QuoteRequest(kitchenId: "a", counts: ["cake": 2], delivery: false, dueAt: "2027-05-01T12:00:00Z", code: nil, token: nil, revision: 0)
+        let price = Price(subtotalPence: 600, deliveryFeePence: 0, discountPence: 100, discountLabel: nil, codeNote: nil, totalPence: 500)
+        let quote = BasketQuote(request: request, result: .success(price))
+        #expect(quote.price(for: request)?.totalPence == 500)
+        #expect(BasketQuote(request: request, result: .failure(ApiError(message: "Try again"))).price(for: request) == nil)
+        var changed = request
+        changed.code = "CAKE"
+        #expect(quote.price(for: changed) == nil)
+        #expect(changed.input["code"] as? String == "CAKE")
+        changed = request; changed.dueAt = "2027-05-02T12:00:00Z"
+        #expect(quote.price(for: changed) == nil)
+        #expect(changed.input["dueAt"] as? String == changed.dueAt)
+        changed = request; changed.counts["cake"] = 3
+        #expect(quote.price(for: changed) == nil)
+        changed = request; changed.delivery = true
+        #expect(quote.price(for: changed) == nil)
+        #expect(changed.input["fulfilment"] as? String == "delivery" && changed.input["deliveryAddress"] == nil)
+        changed = request; changed.token = "new buyer"
+        #expect(quote.price(for: changed) == nil)
+        changed = request; changed.revision += 1
+        #expect(quote.price(for: changed) == nil)
+    }
+
     @Test func basketAddsUpAndFollowsTheMenu() {
         func dish(_ id: String, _ price: Int) -> Dish { Dish(id: id, name: id, description: "", pricePence: price, ingredients: "", allergens: [:], allergenDetail: "", portionsPerDay: 10, active: true, photoUrl: nil, smallPhotoUrl: nil, category: "meals", diets: []) }
         func kitchen(_ id: String, _ dishes: [Dish]) -> Kitchen {
@@ -129,6 +153,20 @@ struct RulesTests {
         #expect(Basket().isEmpty)
         basket.set("x", 1, from: kitchen("k", [early, late])); basket.set("y", 1, from: kitchen("k", [early, late]))
         #expect(basket.collect?.times == "18:00 to 19:00")
+        var busy = kitchen("k", [early, late])
+        busy.paused = true
+        basket.update(busy)
+        #expect(!basket.preordersPaused)
+        basket.clear()
+        var advance = first
+        advance.paused = true
+        basket.set("a", 1, from: advance)
+        #expect(basket.preordersPaused)
+        advance.photoUrl = URL(string: "https://example.org/banner")
+        advance.dishes[0].smallPhotoUrl = URL(string: "https://example.org/dish-small")
+        #expect(advance.bannerUrl == advance.dishes[0].smallPhotoUrl)
+        advance.smallPhotoUrl = URL(string: "https://example.org/banner-small")
+        #expect(advance.bannerUrl == advance.smallPhotoUrl)
         basket.clear()
     }
 

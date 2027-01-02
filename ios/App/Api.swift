@@ -157,7 +157,7 @@ nonisolated struct OrderList: Codable, Sendable { var orders: [Order] }
 nonisolated struct UpdateList: Codable, Sendable { var updates: [Update] }
 nonisolated struct Done: Codable, Sendable { init() {}; init(from decoder: any Decoder) {} }
 
-nonisolated struct ApiError: LocalizedError { var message: String; var errorDescription: String? { message } }
+nonisolated struct ApiError: LocalizedError { var message: String; var status: Int? = nil; var errorDescription: String? { message } }
 
 extension String { nonisolated var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() } }
 
@@ -235,7 +235,7 @@ nonisolated func pounds(_ pence: Int) -> String { (Decimal(pence) / 100).formatt
         catch let error as URLError where error.code != .cancelled { throw ApiError(message: "Can't reach Nearmade. Check your connection and try again.") }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             if (response as? HTTPURLResponse)?.statusCode == 401, current == token, path.hasPrefix("api/") || path == "auth/sign-out" { signOut() }
-            throw ApiError(message: (try? JSONDecoder().decode([String: String].self, from: data))?["error"] ?? "Something went wrong. Try again.")
+            throw ApiError(message: (try? JSONDecoder().decode([String: String].self, from: data))?["error"] ?? "Something went wrong. Try again.", status: (response as? HTTPURLResponse)?.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }

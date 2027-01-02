@@ -7,6 +7,39 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RulesTest {
+    @Test fun quoteTracksSelectionAndRequiresConfirmedPrice() {
+        val dish = Dish("a", "Cake", "", 300, "", emptyMap(), "", 2, true, photoUrl = "dish", smallPhotoUrl = "thumbnail")
+        val kitchen = Kitchen("k", "", "", "", "", openDays = listOf(6), openFrom = "11:00", openTo = "20:00", noticeHours = 24,
+            offersDelivery = true, deliveryRadiusKm = 1.0, deliveryFeePence = 100, minimumOrderPence = 300, reviewCount = 0, following = false, dishes = listOf(dish))
+        val basket = Basket(kitchen, mapOf("a" to 1))
+        val quote = QuoteRequest(basket, true, "CAKE", basket.dueAt("2027-07-17", "18:30"))
+        assertEquals("2027-07-17T17:30:00Z", quote.fields().toMap()["dueAt"])
+        assertEquals("CAKE", quote.fields().toMap()["code"])
+        assertNull(basket.dueAt("2027-07-17", "18:"))
+        assertNull(basket.dueAt("2027-03-28", "01:30"))
+        val price = Price(300, 100, 30, totalPence = 370)
+        assertTrue(quote.canContinue(price))
+        assertTrue(quote.copy(code = null).needsCodeDecision("CAKE"))
+        assertTrue(!quote.needsCodeDecision("CAKE"))
+        assertTrue(!quote.copy(code = null).needsCodeDecision(""))
+        assertTrue(!quote.canContinue(null))
+        assertTrue(!quote.copy(dueAt = null).canContinue(price))
+        assertTrue(!quote.canContinue(price.copy(subtotalPence = 299)))
+        assertTrue(quote != quote.copy(code = null))
+        assertTrue(quote != quote.copy(delivery = false))
+        assertTrue(quote != quote.copy(basket = basket.with("a", 2)!!))
+        val paused = kitchen.copy(paused = true)
+        assertTrue(!quote.copy(basket = basket.copy(kitchen = paused)).canContinue(price))
+        val bag = Bag("2027-07-17T16:00:00Z", "2027-07-17T18:00:00Z", 300, 2)
+        val pickup = basket.copy(kitchen = paused.copy(dishes = listOf(dish.copy(bag = bag))))
+        val today = QuoteRequest(pickup, false, null, pickup.dueAt("", ""))
+        assertEquals(bag.until, today.dueAt)
+        assertTrue(today.canContinue(Price(100, 0, 0, totalPence = 100)))
+        assertEquals("thumbnail", kitchen.bannerUrl)
+        assertEquals("cover", kitchen.copy(smallPhotoUrl = "cover").bannerUrl)
+        assertEquals("dish", kitchen.copy(dishes = listOf(dish.copy(smallPhotoUrl = null))).bannerUrl)
+    }
+
     @Test fun basketAddsUpAndFollowsTheMenu() {
         fun dish(id: String, price: Int) = Dish(id, id, "", price, "", emptyMap(), "", 10, true)
         val kitchen = Kitchen("k", "", "", "", "", openDays = listOf(6), openFrom = "11:00", openTo = "20:00", noticeHours = 24, offersDelivery = false, deliveryRadiusKm = 0.0, deliveryFeePence = 0, minimumOrderPence = 0, reviewCount = 0, following = false, dishes = listOf(dish("a", 500), dish("b", 300)))

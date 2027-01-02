@@ -57,6 +57,13 @@ internal fun pence(text: String): Int = try { BigDecimal(text.trim().removePrefi
     catch (e: ArithmeticException) { throw ApiException("Enter prices like 8.50.") } catch (e: NumberFormatException) { throw ApiException("Enter prices like 8.50.") }
 internal fun price(pence: Int) = BigDecimal(pence).movePointLeft(2).toPlainString()
 
+@Composable private fun EarningsCard(label: String, amount: String, modifier: Modifier) {
+    Column(modifier.background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(16.dp)).padding(12.dp)) {
+        Text(amount, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable fun SellerScreen(onOrder: (String) -> Unit) {
     var kitchen by remember { mutableStateOf<Kitchen?>(null) }
     var orders by remember { mutableStateOf<List<Order>>(emptyList()) }
@@ -175,12 +182,23 @@ internal fun price(pence: Int) = BigDecimal(pence).movePointLeft(2).toPlainStrin
                 HorizontalDivider(Modifier.padding(top = 10.dp))
             }
         }
+        if (k.status == "live" || k.orderCount > 0) item {
+            Heading("All-time sales")
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                EarningsCard("Gross sales", pounds(k.salesPence), Modifier.weight(1f))
+                EarningsCard("Commission owed", pounds(k.owedPence), Modifier.weight(1f))
+            }
+            Quiet("${k.orderCount} completed orders · Sales include delivery, before fees and costs.")
+            if (k.freeOrdersLeft > 0) Line("Orders left without commission", "${k.freeOrdersLeft}")
+            if (k.owedPence >= k.owedLimitPence || k.commissionOverdue) Text("Cash and card orders are paused until this is paid. Online orders still work.")
+            TextButton({ form = "money" }) { Text("See monthly profit and costs") }
+        }
         item { Heading("Menu") }
         items(k.dishes.size, { k.dishes[it].id }) {
             val dish = k.dishes[it]
             Column(Modifier.padding(vertical = 6.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FoodPicture(dish.smallPhotoUrl, Modifier.size(56.dp), dish.category, 16.dp)
+                    FoodPicture(dish.thumbnail, Modifier.size(56.dp), dish.category, 16.dp)
                     Column(Modifier.weight(1f)) {
                         Text(dish.name, fontWeight = FontWeight.Medium); Quiet(if (dish.soldOutToday) "Sold out today" else if (!dish.active) dish.availableFromDay?.let { "Back on $it" } ?: "Hidden" else dish.bag?.let { "${pounds(dish.pricePence)}, ${it.left} left, until ${clock(it.until)}" } ?: pounds(dish.pricePence))
                         if (dish.photoUrl == null && dish.bag == null) Text("Needs a photo", color = MaterialTheme.colorScheme.primary)
@@ -228,11 +246,7 @@ internal fun price(pence: Int) = BigDecimal(pence).movePointLeft(2).toPlainStrin
                 Quiet("You can send one every 24 hours.")
             }
             if (!k.testMode) GettingPaid(k)
-            Heading("Totals")
-            Line("Completed orders", "${k.orderCount}"); Line("Sales", pounds(k.salesPence)); Line("Followers", "${k.followerCount}")
-            if (k.freeOrdersLeft > 0) Line("Orders left without commission", "${k.freeOrdersLeft}")
-            if (k.owedPence > 0) Line("Commission you owe", pounds(k.owedPence))
-            if (k.owedPence >= k.owedLimitPence || k.commissionOverdue) Text("Cash and card orders are paused until this is paid. Online orders still work.")
+            Line("Followers", "${k.followerCount}")
             TextButton({ form = "settings" }) { Text("Kitchen settings") }
         }
     }

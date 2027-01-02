@@ -348,12 +348,78 @@ publicAction('get_kitchen', 'Get one kitchen with its full menu, allergens, open
     }
   })
 
+type BasketRequest = {
+  items: z.infer<typeof orderedItems>
+  fulfilment: 'pickup' | 'delivery'
+  dueAt?: string
+  code?: string
+  allergyNote?: string
+  allergyConsent?: boolean
+}
+
+/** Both a quote and an order use the current menu. An order calls this after locking the kitchen. */
+export async function basketFor(c: Context, k: Row, input: BasketRequest) {
+  const wanted = new Map<string, number>()
+  for (const item of input.items) wanted.set(item.dishId, (wanted.get(item.dishId) ?? 0) + item.quantity)
+  const menu = await c.db.all(`SELECT d.* FROM dishes d WHERE d.id = ANY(?) AND d.kitchenId = ? AND ${visibleDish(c)}`, [...wanted.keys()], k.id)
+  if (menu.length !== wanted.size) throw new ActionError('A dish is no longer on the menu.')
+  const bags = menu.filter(d => d.bagUntil != null)
+  if (bags.length) {
+    if (bags.length !== menu.length) throw new ActionError('Order food that is ready now on its own. Other dishes need a separate order.')
+    if (input.fulfilment !== 'pickup') throw new ActionError('Food that is ready now is for pickup only.')
+    if (input.allergyNote) throw new ActionError("This food is already made, so the cook can't change it for an allergy. Check its allergens, and don't order it if you are unsure.")
+  } else if (k.pausedUntil > c.now().getTime()) {
+    throw new ActionError(`${k.name} is busy. Try again on ${londonTime(new Date(k.pausedUntil)).day}.`)
+  }
+  if (input.allergyNote && !input.allergyConsent) throw new ActionError('Please confirm we may store your allergy note and share it with this kitchen.')
+  if (input.fulfilment === 'delivery' && !k.offersDelivery) throw new ActionError(`${k.name} is pickup only.`)
+  const collect = bags.length ? { from: Math.max(...bags.map(b => b.bagFrom)), until: Math.min(...bags.map(b => b.bagUntil)) } : null
+  const now = c.now().getTime()
+  if (collect && collect.until <= Math.max(now, collect.from)) throw new ActionError('That food can no longer be collected.')
+  const due = collect ? new Date(collect.until) : input.dueAt ? new Date(input.dueAt) : null
+  const local = due && londonTime(due)
+  if (due && local && !collect) {
+    if (due.getTime() < now + k.noticeHours * 3600_000) throw new ActionError(`${k.name} needs ${k.noticeHours} hours' notice.`)
+    if (due.getTime() > now + 90 * 86400_000) throw new ActionError('Orders open 90 days ahead.')
+    if (!JSON.parse(k.openDays).includes(local.weekday) || local.time < k.openFrom || local.time > k.openTo) {
+      throw new ActionError(`${k.name} is not open then. Choose another day or a time between ${k.openFrom} and ${k.openTo} (UK time).`)
+    }
+  }
+  // Combine repeated dish lines before checking portions or calculating multi-buy offers.
+  const items = [...wanted].map(([dishId, quantity]) => {
+    const d = menu.find(d => d.id === dishId)!
+    return { dishId, name: d.name, quantity, pricePence: d.pricePence, ingredients: d.ingredients, allergens: JSON.parse(d.allergens), allergenDetail: d.allergenDetail, diets: JSON.parse(d.diets), ...(collect && { collectFrom: new Date(collect.from).toISOString() }) }
+  })
+  // Check reservations only after identifying retries. An existing unpaid order holds its own portions.
+  async function price() {
+    const reserved = local ? (await c.db.all(
+      `SELECT items FROM orders WHERE kitchenId = ? AND dueDay = ? AND status NOT IN ('rejected', 'cancelled')
+       AND (status != 'awaiting_payment' OR payBy > ?)`, k.id, local.day, now,
+    )).flatMap(o => JSON.parse(o.items) as Row[]) : []
+    for (const { dishId, name, quantity } of items) {
+      const left = menu.find(d => d.id === dishId)!.portionsPerDay - reserved.filter(r => r.dishId === dishId).reduce((sum, r) => sum + r.quantity, 0)
+      if (quantity > left) throw new ActionError(collect ? `Only ${Math.max(0, left)} × ${name} left.` : `Only ${Math.max(0, left)} portions of ${name} left for that day.`)
+    }
+    const subtotalPence = items.reduce((sum, i) => sum + i.pricePence * i.quantity, 0)
+    if (!collect && subtotalPence < k.minimumOrderPence) throw new ActionError(`Minimum order is ${pounds(k.minimumOrderPence)}.`)
+    const deliveryFeePence = input.fulfilment === 'delivery' ? k.deliveryFeePence : 0
+    const { codeNote, ...discount } = await bestDiscount(c, k, { items, subtotalPence, deliveryFeePence, readyNow: !!collect, code: input.code })
+    return { subtotalPence, deliveryFeePence, discount, codeNote, totalPence: subtotalPence + deliveryFeePence - discount.discountPence }
+  }
+  return { items, collect, due, local, price }
+}
+
+function checkTotal(expected: number | undefined, total: number) {
+  if (expected !== undefined && expected !== total) throw new ActionError('The price has changed. Check the new total before continuing.', 409)
+}
+
 action('place_order', 'order', false,
   'Reserve dishes for a date and time. Returns the order with a paymentUrl. The order only reaches the kitchen after the buyer opens paymentUrl and pays or confirms, so always give them that link. Confirm items, allergens, time and total with the buyer first. Orders not paid or confirmed lapse after 30 minutes. A dish with a "bag" is ready today: order bags on their own, for pickup, without an allergyNote. They are collected between bag.from and bag.until, whatever dueAt says, and cannot be cancelled.',
   {
     kitchenId: id,
     items: orderedItems,
     fulfilment: z.enum(['pickup', 'delivery']),
+    expectedTotalPence: z.int().nonnegative().optional().describe('Total the buyer saw. If it changes, get a new quote and confirm again.'),
     payWith: payWith.default('online').describe('One of the kitchen\'s "accepts". Card and cash are paid to the seller at handover.'),
     dueAt: z.iso.datetime({ offset: true }).describe('Pickup or delivery time, ISO 8601 with offset'),
     deliveryAddress: text(300).optional(), deliveryPostcode: z.string().max(10).optional(),
@@ -363,66 +429,34 @@ action('place_order', 'order', false,
     code: voucherCode.optional().describe('A voucher code from this kitchen. Check the price first with price_order. Other offers apply by themselves.'),
   },
   async (input, c) => {
-    const k = await liveKitchen(c, input.kitchenId)
-    const ids = [...new Set(input.items.map(i => i.dishId))]
-    const bags = await c.db.all('SELECT bagFrom, bagUntil FROM dishes WHERE id = ANY(?) AND kitchenId = ? AND bagUntil IS NOT NULL', ids, k.id)
-    if (bags.length) {
-      if (bags.length < ids.length) throw new ActionError('Order food that is ready now on its own. Other dishes need a separate order.')
-      if (input.fulfilment !== 'pickup') throw new ActionError('Food that is ready now is for pickup only.')
-      if (input.allergyNote) throw new ActionError("This food is already made, so the cook can't change it for an allergy. Check its allergens, and don't order it if you are unsure.")
+    if (input.fulfilment === 'delivery' && (!input.deliveryAddress || !input.deliveryPostcode)) {
+      throw new ActionError('Delivery needs deliveryAddress and deliveryPostcode.')
     }
-    if (input.allergyNote && !input.allergyConsent) throw new ActionError('Please confirm we may store your allergy note and share it with this kitchen.')
-    const collect = bags.length ? { from: Math.max(...bags.map(b => b.bagFrom)), until: Math.min(...bags.map(b => b.bagUntil)) } : null
-    if (collect && collect.until <= Math.max(c.now().getTime(), collect.from)) throw new ActionError('That food can no longer be collected.')
-    const due = collect ? new Date(collect.until) : new Date(input.dueAt)
-    const local = londonTime(due)
-    if (!collect && due.getTime() < c.now().getTime() + k.noticeHours * 3600_000) {
-      throw new ActionError(`${k.name} needs ${k.noticeHours} hours' notice.`)
-    }
-    if (due.getTime() > c.now().getTime() + 90 * 86400_000) throw new ActionError('Orders open 90 days ahead.')
-    if (!collect && (!JSON.parse(k.openDays).includes(local.weekday) || local.time < k.openFrom || local.time > k.openTo)) {
-      throw new ActionError(`${k.name} is not open then. See openDays, openFrom and openTo (UK time).`)
-    }
-    let address: string | null = null
-    if (input.fulfilment === 'delivery') {
-      if (!k.offersDelivery) throw new ActionError(`${k.name} is pickup only.`)
-      if (!input.deliveryAddress || !input.deliveryPostcode) throw new ActionError('Delivery needs deliveryAddress and deliveryPostcode.')
-      const to = await c.findPostcode(input.deliveryPostcode)
-      if (distanceKm(approximate(k), to) > k.deliveryRadiusKm) throw new ActionError(`${k.name} does not deliver that far.`)
-      address = `${input.deliveryAddress}, ${input.deliveryPostcode.toUpperCase()}`
-    }
+    // Keep the external postcode lookup outside the kitchen lock.
+    const to = input.fulfilment === 'delivery' ? await c.findPostcode(input.deliveryPostcode!) : null
+    const address = to ? `${input.deliveryAddress}, ${input.deliveryPostcode!.toUpperCase()}` : null
     return atomically(c, async c => {
-      // One order at a time for each kitchen, so the last portion cannot be sold twice.
       const k = await liveKitchen(c, input.kitchenId, hold)
-      if (!collect && k.pausedUntil > c.now().getTime()) throw new ActionError(`${k.name} is busy. Try again on ${londonTime(new Date(k.pausedUntil)).day}.`)
-      const wanted = new Map<string, number>()
-      for (const item of input.items) wanted.set(item.dishId, (wanted.get(item.dishId) ?? 0) + item.quantity)
-      const reserved = (await c.db.all(
-        `SELECT items FROM orders WHERE kitchenId = ? AND dueDay = ? AND status NOT IN ('rejected', 'cancelled')
-         AND (status != 'awaiting_payment' OR payBy > ?)`, k.id, local.day, c.now().getTime(),
-      )).flatMap(o => JSON.parse(o.items) as Row[])
-      const menu = await c.db.all(`SELECT d.* FROM dishes d WHERE d.id = ANY(?) AND d.kitchenId = ? AND ${visibleDish(c)} AND ${bagSql(c).open}`, [...wanted.keys()], k.id)
-      const items = [...wanted].map(([dishId, quantity]) => {
-        const d = menu.find(d => d.id === dishId)
-        if (!d) throw new ActionError('A dish is no longer on the menu.')
-        // Copied, so later menu edits never change what this buyer was shown.
-        return { dishId, name: d.name, quantity, pricePence: d.pricePence, ingredients: d.ingredients, allergens: JSON.parse(d.allergens), allergenDetail: d.allergenDetail, diets: JSON.parse(d.diets), ...(collect && { collectFrom: new Date(collect.from).toISOString() }) }
-      })
+      const { items, collect, due, local, price } = await basketFor(c, k, input)
+      if (!due || !local) throw new ActionError('Choose a pickup or delivery time.')
+      if (to && distanceKm(approximate(k), to) > k.deliveryRadiusKm) throw new ActionError(`${k.name} does not deliver that far.`)
       // A double tap, or a retry after a lost connection, gets the order it already made. A changed price or allergen makes a new one.
-      const again = await c.db.get(`SELECT id FROM orders WHERE buyerId = ? AND kitchenId = ? AND status = 'awaiting_payment' AND payBy > ? AND items = ? AND dueAt = ? AND fulfilment = ? AND payWith = ?
+      const again = await c.db.get(`SELECT id, totalPence FROM orders WHERE buyerId = ? AND kitchenId = ? AND status = 'awaiting_payment' AND payBy > ? AND items = ? AND dueAt = ? AND fulfilment = ? AND payWith = ?
         AND deliveryAddress IS NOT DISTINCT FROM ? AND note IS NOT DISTINCT FROM ? AND allergyNote IS NOT DISTINCT FROM ? AND voucherCode IS NOT DISTINCT FROM ?`,
       c.user.id, k.id, c.now().getTime(), JSON.stringify(items), due.toISOString(), input.fulfilment, input.payWith, address, input.note ?? null, input.allergyNote ?? null, input.code ?? null)
-      if (again) return orderView(c, await buyerOrder(c, again.id), 'buyer')
-      for (const { dishId, name, quantity } of items) {
-        const left = menu.find(d => d.id === dishId)!.portionsPerDay - reserved.filter(r => r.dishId === dishId).reduce((sum, r) => sum + r.quantity, 0)
-        if (quantity > left) throw new ActionError(collect ? `Only ${Math.max(0, left)} × ${name} left.` : `Only ${Math.max(0, left)} portions of ${name} left for that day.`)
+      if (again) {
+        checkTotal(input.expectedTotalPence, again.totalPence)
+        return orderView(c, await buyerOrder(c, again.id), 'buyer')
       }
-      const subtotalPence = items.reduce((sum, i) => sum + i.pricePence * i.quantity, 0)
-      if (!collect && subtotalPence < k.minimumOrderPence) throw new ActionError(`Minimum order is ${pounds(k.minimumOrderPence)}.`)
-      const deliveryFeePence = address ? k.deliveryFeePence : 0
-      // The kitchen is held, so an offer's limit, a one-use code and a full stamp card cannot be used twice at once.
-      const { codeNote: _, ...discount } = await bestDiscount(c, k, { items, subtotalPence, deliveryFeePence, readyNow: !!collect, code: input.code })
-      const totalPence = subtotalPence + deliveryFeePence - discount.discountPence
+      // A voucher can expire or the last portion can sell between the quote and the tap.
+      // Ask clients with a displayed quote to refresh it before the buyer tries again.
+      const { subtotalPence, deliveryFeePence, discount, totalPence } = await price().catch(error => {
+        if (input.expectedTotalPence !== undefined && error instanceof ActionError && error.status === 400) {
+          throw new ActionError(error.message, 409)
+        }
+        throw error
+      })
+      checkTotal(input.expectedTotalPence, totalPence)
       const ways = accepted(c, k).filter(way => way === 'online' || totalPence <= k.payInPersonUpToPence)
       if (!ways.includes(input.payWith)) {
         throw new ActionError(ways.length ? `For this order, ${k.name} takes: ${ways.map(way => paymentNames[way]).join(', ')}.` : `${k.name} can't take this order right now.`)
